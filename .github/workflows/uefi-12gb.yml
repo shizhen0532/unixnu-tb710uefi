@@ -1,0 +1,70 @@
+name: TB710FU standalone UEFI 12GB
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install host tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential nasm uuid-dev acpica-tools libssl-dev gettext \
+            python3-pip python3-venv gcc-aarch64-linux-gnu mono-devel \
+            git curl xz-utils
+          clang --version || true
+
+      - name: Fetch Mu-Silicium and stage vendor binaries
+        run: |
+          set -euo pipefail
+          MU_ROOT="$RUNNER_TEMP/Mu-Silicium"
+          git clone --depth 1 https://github.com/Project-Silicium/Mu-Silicium.git "$MU_ROOT"
+          git -C "$MU_ROOT" submodule update --init --recursive --depth 1
+          test -d "$MU_ROOT/Binaries/giulia"
+          cp -a "$MU_ROOT/Binaries/giulia" "$MU_ROOT/Binaries/tb710fu"
+          if [ -f "$MU_ROOT/pip-requirements.txt" ]; then
+            python3 -m pip install -r "$MU_ROOT/pip-requirements.txt"
+          fi
+          echo "MU_ROOT=$MU_ROOT" >> "$GITHUB_ENV"
+
+      - name: Install LLVM 17
+        run: |
+          set -euo pipefail
+          curl -L --retry 3 \
+            -o "$RUNNER_TEMP/llvm17.tar.xz" \
+            "https://github.com/llvm/llvm-project/releases/download/llvmorg-17.0.6/clang+llvm-17.0.6-x86_64-linux-gnu-ubuntu-22.04.tar.xz"
+          mkdir -p "$RUNNER_TEMP/llvm17"
+          tar -xJf "$RUNNER_TEMP/llvm17.tar.xz" -C "$RUNNER_TEMP/llvm17" --strip-components=1
+          test -x "$RUNNER_TEMP/llvm17/bin/clang"
+          echo "LLVM_BIN=$RUNNER_TEMP/llvm17/bin" >> "$GITHUB_ENV"
+
+      - name: Build standalone 12GB UEFI
+        env:
+          TB710FU_RAM_GIB: "12"
+          CLANGPDB_AARCH64_PREFIX: aarch64-linux-gnu-
+        run: |
+          set -euo pipefail
+          chmod +x Scripts/build.sh
+          bash Scripts/build.sh
+
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: tb710fu-standalone-uefi-12gb-${{ github.run_id }}
+          path: Artifacts/12gb/
+          if-no-files-found: error
