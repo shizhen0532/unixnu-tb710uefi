@@ -107,7 +107,7 @@ jobs:
           done
           ls -l "$MU_ROOT/Conf" "$MU_ROOT/UniXNUPkg" "$MU_ROOT/DarwinBootPkg"
 
-      - name: Add initrd and menu-config diagnostics
+      - name: Add initrd stage diagnostics and reserve 12GB kernel window
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -118,19 +118,20 @@ jobs:
           mu = Path(os.environ["MU_ROOT"])
           workspace = Path(os.environ["GITHUB_WORKSPACE"])
 
-          initrd_guid_block = """typedef struct {
+          initrd_guid_block = r'''typedef struct {
             UINT64  Start;
             UINT64  End;
+            UINT64  Dtb;
             UINT32  Valid;
+            UINT32  Stage;
           } UNIXNU_INITRD_INFO;
 
           STATIC CONST EFI_GUID  mInitrdInfoGuid = {
             0x7C9B5E2A, 0x4F63, 0x4A1D, { 0x8B, 0x54, 0x2C, 0xE6, 0x1F, 0x70, 0x9A, 0x33 }
           };
 
-          """
+          '''
 
-          # UniXNURamDiskDxe: publish the initrd bounds in a system configuration table.
           drv = mu / "UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c"
           text = drv.read_text(encoding="utf-8")
           old = "STATIC UINT8                    *mRamBase;\n"
@@ -138,19 +139,35 @@ jobs:
           assert old in text, "ramdisk base anchor missing"
           text = text.replace(old, new, 1)
           old = "  Hob = GetFirstGuidHob (&mEntryArgHobGuid);\n"
-          new = (
-              "  (VOID)gBS->InstallConfigurationTable ((EFI_GUID *)&mInitrdInfoGuid, &mInitrdInfo);\n\n"
-              + old
-          )
+          new = "  (VOID)gBS->InstallConfigurationTable ((EFI_GUID *)&mInitrdInfoGuid, &mInitrdInfo);\n\n" + old
           assert old in text, "entry anchor missing"
           text = text.replace(old, new, 1)
-          old = "  //\n  // The bootloader does not always end the initrd on a sector boundary: the\n"
-          new = (
-              "  mInitrdInfo.Start = Start;\n"
-              "  mInitrdInfo.End   = End;\n"
-              "  mInitrdInfo.Valid = 1;\n\n"
-              + old
-          )
+          old = '  if (Hob == NULL) {\n    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no entry argument HOB\\n"));\n    return EFI_SUCCESS;\n  }\n'
+          new = '  if (Hob == NULL) {\n    mInitrdInfo.Stage = 1;\n    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no entry argument HOB\\n"));\n    return EFI_SUCCESS;\n  }\n'
+          assert old in text, "no HOB anchor missing"
+          text = text.replace(old, new, 1)
+          old = '  if (GET_GUID_HOB_DATA_SIZE (Hob) < sizeof (UINT64)) {\n    return EFI_COMPROMISED_DATA;\n  }\n'
+          new = '  if (GET_GUID_HOB_DATA_SIZE (Hob) < sizeof (UINT64)) {\n    mInitrdInfo.Stage = 2;\n    return EFI_COMPROMISED_DATA;\n  }\n'
+          assert old in text, "HOB size anchor missing"
+          text = text.replace(old, new, 1)
+          old = '  Dtb = ReadUnaligned64 ((CONST UINT64 *)GET_GUID_HOB_DATA (Hob));\n  if ((Dtb == 0) || ((Dtb & 3) != 0) || (FdtCheckHeader ((VOID *)(UINTN)Dtb) != 0)) {\n    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: x0 0x%lx is not a device tree\\n", Dtb));\n    return EFI_SUCCESS;\n  }\n'
+          new = '  Dtb = ReadUnaligned64 ((CONST UINT64 *)GET_GUID_HOB_DATA (Hob));\n  mInitrdInfo.Dtb = Dtb;\n  if ((Dtb == 0) || ((Dtb & 3) != 0) || (FdtCheckHeader ((VOID *)(UINTN)Dtb) != 0)) {\n    mInitrdInfo.Stage = 3;\n    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: x0 0x%lx is not a device tree\\n", Dtb));\n    return EFI_SUCCESS;\n  }\n\n  mInitrdInfo.Stage = 4;\n'
+          assert old in text, "DTB anchor missing"
+          text = text.replace(old, new, 1)
+          old = '  if (Chosen < 0) {\n    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no /chosen\\n"));\n    return;\n  }\n'
+          new = '  if (Chosen < 0) {\n    mInitrdInfo.Stage = 5;\n    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no /chosen\\n"));\n    return;\n  }\n'
+          assert old in text, "chosen anchor missing"
+          text = text.replace(old, new, 1)
+          old = '  if ((StartProp == NULL) || (EndProp == NULL) ||\n      ((StartLength != 4) && (StartLength != 8)) || ((EndLength != 4) && (EndLength != 8)))\n  {\n    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no initrd in /chosen\\n"));\n    return;\n  }\n'
+          new = '  if ((StartProp == NULL) || (EndProp == NULL) ||\n      ((StartLength != 4) && (StartLength != 8)) || ((EndLength != 4) && (EndLength != 8)))\n  {\n    mInitrdInfo.Stage = 6;\n    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no initrd in /chosen\\n"));\n    return;\n  }\n'
+          assert old in text, "initrd property anchor missing"
+          text = text.replace(old, new, 1)
+          old = '  if (End <= Start) {\n    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: empty initrd 0x%lx-0x%lx\\n", Start, End));\n    return;\n  }\n'
+          new = '  if (End <= Start) {\n    mInitrdInfo.Stage = 7;\n    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: empty initrd 0x%lx-0x%lx\\n", Start, End));\n    return;\n  }\n'
+          assert old in text, "empty initrd anchor missing"
+          text = text.replace(old, new, 1)
+          old = '  //\n  // The bootloader does not always end the initrd on a sector boundary: the\n'
+          new = '  mInitrdInfo.Start = Start;\n  mInitrdInfo.End   = End;\n  mInitrdInfo.Valid = 1;\n  mInitrdInfo.Stage = 8;\n\n  //\n  // The bootloader does not always end the initrd on a sector boundary: the\n'
           assert old in text, "rounding anchor missing"
           text = text.replace(old, new, 1)
           drv.write_text(text, encoding="utf-8")
@@ -176,9 +193,11 @@ jobs:
               + '    VOID  *InitrdInfo = NULL;\n'
               + '    if (!EFI_ERROR (EfiGetSystemConfigurationTable ((EFI_GUID *)&mInitrdInfoGuid, &InitrdInfo)) && (InitrdInfo != NULL)) {\n'
               + '      UNIXNU_INITRD_INFO  *Info = (UNIXNU_INITRD_INFO *)InitrdInfo;\n'
-              + '      AsciiSPrint (Buffer, sizeof (Buffer), "initrd: 0x%08x%08x-0x%08x%08x valid=%u\\r\\n",\n'
+              + '      AsciiSPrint (Buffer, sizeof (Buffer), "initrd: 0x%08x%08x-0x%08x%08x valid=%u stage=%u dtb=0x%08x%08x\\r\\n",\n'
               + '                  (UINT32)(Info->Start >> 32), (UINT32)Info->Start,\n'
-              + '                  (UINT32)(Info->End >> 32), (UINT32)Info->End, (UINT32)Info->Valid);\n'
+              + '                  (UINT32)(Info->End >> 32), (UINT32)Info->End,\n'
+              + '                  (UINT32)Info->Valid, (UINT32)Info->Stage,\n'
+              + '                  (UINT32)(Info->Dtb >> 32), (UINT32)Info->Dtb);\n'
               + '      SerialPrint (Buffer);\n'
               + '    } else {\n'
               + '      SerialPrint ("initrd: config table missing\\r\\n");\n'
@@ -204,6 +223,7 @@ jobs:
           assert old in text, "menu diag anchor missing"
           text = text.replace(old, diag, 1)
           menu.write_text(text, encoding="utf-8")
+
           memory = workspace / "Platform/Lenovo/tb710fuPkg/Library/MemoryMapLib/MemoryMapLib.c"
           text = memory.read_text(encoding="utf-8")
           for row in ("RAM_Low1", "RAM_Low2"):
@@ -211,11 +231,12 @@ jobs:
               text, count = pattern.subn(r'\1Reserv\2', text, count=1)
               assert count == 1, f"{row} reservation anchor missing"
           memory.write_text(text, encoding="utf-8")
+
           dec = workspace / "Platform/Lenovo/tb710fuPkg/tb710fuPkg.dec"
           text = dec.read_text(encoding="utf-8")
           assert "PcdMenuTimeoutSeconds|10|UINT16|0x00000007" in text
           dec.write_text(text.replace("PcdMenuTimeoutSeconds|10|UINT16|0x00000007", "PcdMenuTimeoutSeconds|120|UINT16|0x00000007", 1), encoding="utf-8")
-          print("initrd diagnostics and 12GB kernel/initrd reservation patched")
+          print("initrd stage diagnostics and 12GB kernel/initrd reservation patched")
           PY
 
       - name: Build standalone 12GB UEFI
