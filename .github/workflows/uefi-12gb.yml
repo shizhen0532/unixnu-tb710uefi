@@ -112,6 +112,7 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
           import os
+          import re
           from pathlib import Path
 
           mu = Path(os.environ["MU_ROOT"])
@@ -203,7 +204,18 @@ jobs:
           assert old in text, "menu diag anchor missing"
           text = text.replace(old, diag, 1)
           menu.write_text(text, encoding="utf-8")
-          print("initrd diagnostics patched")
+          memory = workspace / "Platform/Lenovo/tb710fuPkg/Library/MemoryMapLib/MemoryMapLib.c"
+          text = memory.read_text(encoding="utf-8")
+          for row in ("RAM_Low1", "RAM_Low2"):
+              pattern = re.compile(r'(\{"' + row + r'",\s*0x[0-9A-Fa-f]+,\s*0x[0-9A-Fa-f]+,\s*AddMem,\s*SYS_MEM,\s*SYS_MEM_CAP,\s*)Conv(\s*,)')
+              text, count = pattern.subn(r'\1Reserv\2', text, count=1)
+              assert count == 1, f"{row} reservation anchor missing"
+          memory.write_text(text, encoding="utf-8")
+          dec = workspace / "Platform/Lenovo/tb710fuPkg/tb710fuPkg.dec"
+          text = dec.read_text(encoding="utf-8")
+          assert "PcdMenuTimeoutSeconds|10|UINT16|0x00000007" in text
+          dec.write_text(text.replace("PcdMenuTimeoutSeconds|10|UINT16|0x00000007", "PcdMenuTimeoutSeconds|120|UINT16|0x00000007", 1), encoding="utf-8")
+          print("initrd diagnostics and 12GB kernel/initrd reservation patched")
           PY
 
       - name: Build standalone 12GB UEFI
