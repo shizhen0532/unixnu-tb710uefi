@@ -60,6 +60,7 @@ jobs:
           MU_ROOT="$RUNNER_TEMP/Mu-Silicium"
           git clone --depth 1 https://github.com/Project-Silicium/Mu-Silicium.git "$MU_ROOT"
           git -C "$MU_ROOT" submodule update --init --recursive --depth 1
+          git -C "$MU_ROOT" apply "$GITHUB_WORKSPACE/.ci/patches/mu-sec-entry-arg.patch"
           test -d "$MU_ROOT/Binaries/giulia"
           cp -a "$MU_ROOT/Binaries/giulia" "$MU_ROOT/Binaries/tb710fu"
           if [ -f "$MU_ROOT/pip-requirements.txt" ]; then
