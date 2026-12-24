@@ -1,0 +1,52 @@
+name: Prepare TB710FU auto-login Data seed
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  seed:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install Python dependencies
+        run: python3 -m pip install cryptography
+      - name: Download encrypted seed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p seed-in
+          gh release download seed-autologin-input --repo "$GITHUB_REPOSITORY" \
+            --pattern 'seed.enc' --dir seed-in --clobber
+      - name: Decrypt seed
+        env:
+          SEED_KEY: ${{ secrets.SEED_KEY }}
+        run: python3 ci/autologin/seed_crypto.py decrypt seed-in/seed.enc seed.dbr
+      - name: Edit seed for automatic login
+        env:
+          SEED_KEY: ${{ secrets.SEED_KEY }}
+          DATA_PASSWORD: ${{ secrets.DATA_PASSWORD }}
+          DATA_USER: tb710fu
+        run: |
+          set -euo pipefail
+          PY="$(command -v python3)"
+          sudo -E "$PY" ci/autologin/edit_seed.py \
+            --input seed.dbr --output seed-autologin.dbr
+      - name: Encrypt result
+        env:
+          SEED_KEY: ${{ secrets.SEED_KEY }}
+        run: python3 ci/autologin/seed_crypto.py encrypt seed-autologin.dbr seed-autologin.enc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: seed-autologin-${{ github.run_id }}
+          path: seed-autologin.enc
+          retention-days: 7
