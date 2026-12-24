@@ -107,6 +107,105 @@ jobs:
           done
           ls -l "$MU_ROOT/Conf" "$MU_ROOT/UniXNUPkg" "$MU_ROOT/DarwinBootPkg"
 
+      - name: Add initrd and menu-config diagnostics
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          mu = Path(os.environ["MU_ROOT"])
+          workspace = Path(os.environ["GITHUB_WORKSPACE"])
+
+          initrd_guid_block = """typedef struct {
+            UINT64  Start;
+            UINT64  End;
+            UINT32  Valid;
+          } UNIXNU_INITRD_INFO;
+
+          STATIC CONST EFI_GUID  mInitrdInfoGuid = {
+            0x7C9B5E2A, 0x4F63, 0x4A1D, { 0x8B, 0x54, 0x2C, 0xE6, 0x1F, 0x70, 0x9A, 0x33 }
+          };
+
+          """
+
+          # UniXNURamDiskDxe: publish the initrd bounds in a system configuration table.
+          drv = mu / "UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.c"
+          text = drv.read_text(encoding="utf-8")
+          old = "STATIC UINT8                    *mRamBase;\n"
+          new = initrd_guid_block + "STATIC UNIXNU_INITRD_INFO       mInitrdInfo;\n\n" + old
+          assert old in text, "ramdisk base anchor missing"
+          text = text.replace(old, new, 1)
+          old = "  Hob = GetFirstGuidHob (&mEntryArgHobGuid);\n"
+          new = (
+              "  (VOID)gBS->InstallConfigurationTable ((EFI_GUID *)&mInitrdInfoGuid, &mInitrdInfo);\n\n"
+              + old
+          )
+          assert old in text, "entry anchor missing"
+          text = text.replace(old, new, 1)
+          old = "  //\n  // The bootloader does not always end the initrd on a sector boundary: the\n"
+          new = (
+              "  mInitrdInfo.Start = Start;\n"
+              "  mInitrdInfo.End   = End;\n"
+              "  mInitrdInfo.Valid = 1;\n\n"
+              + old
+          )
+          assert old in text, "rounding anchor missing"
+          text = text.replace(old, new, 1)
+          drv.write_text(text, encoding="utf-8")
+
+          menu = workspace / "Platform/Lenovo/tb710fuPkg/Applications/Tb710fuMenu/Tb710fuMenu.c"
+          text = menu.read_text(encoding="utf-8")
+          old = "#include <Protocol/SerialIo.h>\n"
+          new = old + "#include <Protocol/SimpleFileSystem.h>\n"
+          assert old in text, "menu include anchor missing"
+          text = text.replace(old, new, 1)
+          old = "STATIC EFI_SERIAL_IO_PROTOCOL        *mSerial;\n"
+          new = initrd_guid_block + old
+          assert old in text, "menu global anchor missing"
+          text = text.replace(old, new, 1)
+          old = '  SerialPrint ("\\r\\n== TB710FU UEFI DIAG ==\\r\\n");\n'
+          diag = (
+              old
+              + '  AsciiSPrint (Buffer, sizeof (Buffer), "menuconfig: found=%u count=%u has_timeout=%u timeout=%d default=%a\\r\\n",\n'
+              + '              (UINT32)(mMenuConfig.Found ? 1 : 0), (UINT32)mMenuConfig.Count,\n'
+              + '              (UINT32)(mMenuConfig.HasTimeout ? 1 : 0), (INT32)mMenuConfig.Timeout, mMenuConfig.DefaultId);\n'
+              + '  SerialPrint (Buffer);\n'
+              + '  {\n'
+              + '    VOID  *InitrdInfo = NULL;\n'
+              + '    if (!EFI_ERROR (EfiGetSystemConfigurationTable ((EFI_GUID *)&mInitrdInfoGuid, &InitrdInfo)) && (InitrdInfo != NULL)) {\n'
+              + '      UNIXNU_INITRD_INFO  *Info = (UNIXNU_INITRD_INFO *)InitrdInfo;\n'
+              + '      AsciiSPrint (Buffer, sizeof (Buffer), "initrd: 0x%08x%08x-0x%08x%08x valid=%u\\r\\n",\n'
+              + '                  (UINT32)(Info->Start >> 32), (UINT32)Info->Start,\n'
+              + '                  (UINT32)(Info->End >> 32), (UINT32)Info->End, (UINT32)Info->Valid);\n'
+              + '      SerialPrint (Buffer);\n'
+              + '    } else {\n'
+              + '      SerialPrint ("initrd: config table missing\\r\\n");\n'
+              + '    }\n'
+              + '  }\n'
+              + '  {\n'
+              + '    EFI_HANDLE  *FsHandles = NULL;\n'
+              + '    UINTN       FsCount = 0;\n'
+              + '    EFI_STATUS  FsStatus;\n'
+              + '    FsStatus = gBS->LocateHandleBuffer (ByProtocol, &gEfiSimpleFileSystemProtocolGuid, NULL, &FsCount, &FsHandles);\n'
+              + '    if (!EFI_ERROR (FsStatus)) {\n'
+              + '      AsciiSPrint (Buffer, sizeof (Buffer), "filesystems=%u\\r\\n", (UINT32)FsCount);\n'
+              + '      SerialPrint (Buffer);\n'
+              + '      if (FsHandles != NULL) {\n'
+              + '        FreePool (FsHandles);\n'
+              + '      }\n'
+              + '    } else {\n'
+              + '      AsciiSPrint (Buffer, sizeof (Buffer), "filesystems: none (%r)\\r\\n", FsStatus);\n'
+              + '      SerialPrint (Buffer);\n'
+              + '    }\n'
+              + '  }\n'
+          )
+          assert old in text, "menu diag anchor missing"
+          text = text.replace(old, diag, 1)
+          menu.write_text(text, encoding="utf-8")
+          print("initrd diagnostics patched")
+          PY
+
       - name: Build standalone 12GB UEFI
         env:
           TB710FU_RAM_GIB: "12"
