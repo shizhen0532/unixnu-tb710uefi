@@ -1,4 +1,4 @@
-﻿name: TB710FU standalone UEFI 12GB
+name: TB710FU standalone UEFI 12GB
 
 on:
   workflow_dispatch:
@@ -81,6 +81,9 @@ jobs:
       - name: Prepare UniXNU packages, patches, and EDK2 Conf
         run: |
           set -euo pipefail
+          # The standalone platform does not load the vendor XBL HOBs and the current
+          # Mu-Silicium QcomPkg no longer declares PcdBuildXblHobs; drop the stale PCD.
+          sed -i '/PcdBuildXblHobs/d' "$GITHUB_WORKSPACE/Platform/Lenovo/tb710fuPkg/tb710fu.dsc"
           PATCHES="$GITHUB_WORKSPACE/.ci/device/firmware/patches"
           (cd "$GITHUB_WORKSPACE/.ci/UniXNU" && \
              git apply "$PATCHES/0003-unixnu-menu-tools.patch" && \
